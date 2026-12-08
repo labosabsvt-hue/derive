@@ -220,7 +220,7 @@ label.btn{display:inline-block;cursor:pointer;border-radius:8px;padding:9px 16px
   <!-- IDENTIFICATION -->
   <section class="card" id="ident">
     <h2>Avant de commencer</h2>
-    <p class="intro">Réponds aux questions dans l'ordre : chaque question se débloque quand la précédente est terminée. Cette activité est notée sur <b>20</b>. Tu as <b>2 essais</b> par question (avec un indice après le 1<sup>er</sup> essai) : si tu réussis seulement au 2<sup>e</sup> essai, tu n'obtiens que <b>la moitié des points</b>. Tes réponses sont enregistrées au fur et à mesure : tu peux fermer la page et reprendre plus tard.</p>
+    <p class="intro">Réponds aux questions dans l'ordre : chaque question se débloque quand la précédente est terminée. Cette activité est notée sur <b>20</b>. Tu as <b>2 essais</b> par question (avec un indice après le 1<sup>er</sup> essai) : si tu réussis seulement au 2<sup>e</sup> essai, tu n'obtiens que <b>la moitié des points</b>. Pour les questions à plusieurs cases (texte à trous, tableaux de nombres), les points sont <b>proportionnels au nombre de cases justes</b> : celles qui sont justes dès le 1<sup>er</sup> essai sont conservées, et celles que tu corriges au 2<sup>e</sup> essai comptent pour moitié. Tes réponses sont enregistrées au fur et à mesure : tu peux fermer la page et reprendre plus tard.</p>
     <p class="small">Tu utiliseras deux applications en ligne (<b>dérive-diplo</b> et <b>Gene'pop</b>) : elles s'affichent <b>dans cette page</b>, grâce aux boutons « 🧬 dérive-diplo » et « 🔬 Gene'pop » en haut. Reste dans cette page pendant toute l'activité : les sorties de la page (changement d'onglet ou de fenêtre) et la réduction de la fenêtre sont enregistrées et visibles par ton professeur.</p>
     <div id="penInfo"></div>
     <p class="small" id="tempsInfo"></p>
@@ -273,7 +273,7 @@ const CONFIG = {
   // Capture d'écran : le raccourci (Windows + Maj + S…) peut faire perdre le focus à la page. Le bouton « Je fais ma capture » suspend le suivi quelques secondes.
   PAUSE_CAPTURE_S: 90,   // durée de la suspension (secondes)
   PAUSE_CAPTURE_MAX: 6,  // nombre maximal de suspensions par élève (chaque suspension est signalée au professeur)
-  SORTIE_MIN_S: 2,       // une sortie de la page plus courte que ça est ignorée
+  SORTIE_MIN_S: 1,       // une sortie de la page plus courte que ça (en secondes) n'est pas comptée (elle est seulement notée « sortie courte » dans l'onglet Événements)
   SORTIE_RAPPELS_S: [30,60,180], // signalement « toujours hors de la page » après ces durées (secondes)
   TAILLE_MIN_PX: 40      // réduction de la fenêtre (en pixels) à partir de laquelle on la signale
 };
@@ -914,19 +914,23 @@ async function valide(it,d){
   }
 
   r.tries++; r.val=saisie;
+  const gp=partiel(it);
+  if(gp) majItems(it,r,saisie,r.tries);
   if(ok){
-    r.pts = r.tries===1 ? it.pts : demi(it.pts); r.done=true; lock(d);
+    r.pts = gp ? ptsItems(it,r) : (r.tries===1 ? it.pts : demi(it.pts)); r.done=true; lock(d);
     marqueBonnes(it,d);
-    fb(d,"ok",`<b>${r.tries===1?"Bravo !":"C'est correct (2<sup>e</sup> essai : moitié des points)."}</b> ${explTxt(it)}${r.nonVerifie?'<br><span class="small">Tes captures n\'ont pas pu être vérifiées automatiquement : ton professeur les regardera.</span>':""}`);
+    fb(d,"ok",`<b>${r.tries===1?"Bravo !":(gp?`Tout est juste maintenant. Note de la question : ${fmt(r.pts)} / ${fmt(it.pts)} (tes cases justes dès le 1<sup>er</sup> essai comptent en entier, les autres pour moitié).`:"C'est correct (2<sup>e</sup> essai : moitié des points).")}</b> ${explTxt(it)}${r.nonVerifie?'<br><span class="small">Tes captures n\'ont pas pu être vérifiées automatiquement : ton professeur les regardera.</span>':""}`);
     termine(it,d);
+  } else if(gp&&r.tries<CONFIG.ESSAIS){
+    marqueItems(it,d,r); fb(d,"hint",msgItems(it,r,false)); sauve();
   } else if(r.tries<CONFIG.ESSAIS){
     fb(d,"hint",`<b>Pas tout à fait.</b> ${extra||("Indice : "+it.hint)}${extra?'<span class="small">Tu peux remplacer une capture (même cadre) et corriger ton tableau avant de valider de nouveau.</span><br>':""}<br><span class="small">Il te reste un essai (la réponse juste rapportera la moitié des points).</span>`);
     sauve();
   } else {
-    r.pts=0; r.done=true; lock(d);
+    r.pts=gp?ptsItems(it,r):0; r.done=true; lock(d);
     marqueBonnes(it,d);
     if(it.type==="fill"){ d.querySelectorAll("select").forEach((s,i)=>{s.value=it.correct[i]; s.classList.remove("bad"); s.classList.add("good");}); }
-    fb(d,"ko",`<b>Ce n'est pas la bonne réponse.</b> ${extra}Correction : ${explTxt(it)}`);
+    fb(d,"ko",`<b>${gp?msgItems(it,r,true):"Ce n'est pas la bonne réponse. "}</b>${extra}Correction : ${explTxt(it)}`);
     termine(it,d);
   }
 }
@@ -988,6 +992,32 @@ async function valideCriteres(it,d,r,saisie,els){
   if(tous||dernier){
     r.done=true; lock(d); fb(d,tous?"ok":"ko",affichageCriteres(it,d,r,true)); termine(it,d);
   } else { fb(d,"hint",affichageCriteres(it,d,r,false)); sauve(); }
+}
+/* ===== Questions à plusieurs cases (texte à trous, tableau de nombres) : points proportionnels aux cases justes ===== */
+const partiel=it=>it.type==="fill"||(it.type==="nums"&&!it.criteres&&!it.controle);
+function bonsItems(it,saisie){
+  if(it.type==="fill") return saisie.map((v,i)=>v===it.correct[i]);
+  const bad=new Set();
+  it.fields.forEach((f,i)=>{ if(f.kind==="num"&&!(Number.isInteger(saisie[i])&&saisie[i]>=f.min&&saisie[i]<=f.max)) bad.add(i); });
+  if(it.verif) it.verif(saisie).forEach(i=>bad.add(i));
+  return it.fields.map((f,i)=>!bad.has(i));
+}
+const elsItems=(it,d)=>it.type==="fill"?[...d.querySelectorAll("select")]:it.fields.map((f,i)=>d.querySelector(`[data-f="${i}"]`));
+function majItems(it,r,saisie,essai){   // r.itOk[i] : 0 = pas encore juste, 1 = juste au 1er essai, 2 = juste au 2e essai
+  const g=bonsItems(it,saisie); r.itOk=(r.itOk&&r.itOk.length===g.length?r.itOk:g.map(()=>0)).slice();
+  g.forEach((b,i)=>{ if(b&&!r.itOk[i]) r.itOk[i]=essai; }); return g;
+}
+function ptsItems(it,r){ let t=0; r.itOk.forEach(x=>{ t+=x===1?1:x===2?.5:0; }); return Math.round(it.pts*t/r.itOk.length*20)/20; }
+function nbJustes(r){ return r.itOk.filter(x=>x>0).length; }
+function marqueItems(it,d,r){   // cases justes : en vert et verrouillées ; les autres restent modifiables
+  const els=elsItems(it,d), g=bonsItems(it,r.val||[]);
+  els.forEach((e,i)=>{ if(!e) return; e.classList.remove("good","bad");
+    if(r.itOk[i]>0){ e.classList.add("good"); e.disabled=true; } else if(r.val&&g.length) e.classList.add("bad"); });
+}
+function msgItems(it,r,fin){
+  const k=nbJustes(r), n=r.itOk.length, tx=`<b>${k} case${k>1?"s":""} juste${k>1?"s":""} sur ${n}.</b>`;
+  if(fin) return `${tx} Note de la question : <b>${fmt(r.pts)} / ${fmt(it.pts)}</b>. `;
+  return `${tx} Indice : ${it.hint}<br><span class="small">Il te reste un essai : tes cases justes sont conservées (${fmt(ptsItems(it,r))} / ${fmt(it.pts)} pour l'instant) ; corrige les autres : celles que tu réussis au 2<sup>e</sup> essai rapportent la moitié des points.</span>`;
 }
 function marqueBonnes(it,d){
   d.querySelectorAll(".opt").forEach(o=>{ const i=+o.dataset.i; const g=Array.isArray(it.correct)?it.correct.includes(i):it.correct===i; if(g){o.classList.remove("bad");o.classList.add("good");} });
@@ -1265,7 +1295,8 @@ function survInit(){
     SV.rappels=(CONFIG.SORTIE_RAPPELS_S||[]).map(sec=>setTimeout(()=>{ if(SV.debut===null) return; if(!SV.compte) compte();
       envoiEvt("sortie_en_cours",{duree_s:sec,surv:Object.assign(totauxSurv(),{dureeS:(S.surv.dureeS||0)+sec})}); },sec*1000)); };
   const revient=()=>{ if(SV.debut===null) return; const dur=Date.now()-SV.debut; SV.debut=null; efface();
-    if(dur>=min){ if(!SV.compte) compte(); const s=Math.round(dur/1000); S.surv.dureeS+=s; journal("sortie",{duree_s:s}); sauve(false); envoiEvt("sortie_fin",{duree_s:s}); } };
+    if(dur>=min){ if(!SV.compte) compte(); const s=Math.round(dur/1000); S.surv.dureeS+=s; journal("sortie",{duree_s:s}); sauve(false); envoiEvt("sortie_fin",{duree_s:s}); }
+    else if(dur>=400&&survActif()){ const s=Math.round(dur/100)/10; journal("sortie_courte",{duree_s:s}); envoiEvt("sortie_courte",{duree_s:s}); } };
   // Un clic DANS un cadre (dérive-diplo, Gene'pop) fait perdre le focus à la page mais document.hasFocus() reste vrai :
   // ce n'est pas une sortie. Changer d'onglet, de fenêtre ou d'application rend hasFocus() faux (ou la page cachée).
   const verif=()=>{ if(!SV.on) return; if(document.hidden||!document.hasFocus()) quitte(); else revient(); };
@@ -1403,7 +1434,7 @@ function resultat(){
       ${r.bonus>0?`<tr><td>Bonus (question bonus, bilans rédigés sans liste de mots)</td><td>+ ${fmt(r.bonus)}</td></tr>`:""}
       ${r.pen>0?`<tr><td>Pénalité : ${nbEvt()} sortie(s) de la page ou réduction(s) de la fenêtre${PARD>0?` (après effacement de ${PARD} par ton professeur)`:""}</td><td>− ${fmt(r.pen)}</td></tr>`:""}
     </table>
-    <p class="small">Les réponses justes au 2<sup>e</sup> essai ne rapportent que la moitié des points.${PEN.par>0?" "+penTexte():""}</p>
+    <p class="small">Les réponses justes au 2<sup>e</sup> essai ne rapportent que la moitié des points (pour les questions à plusieurs cases, les points sont proportionnels aux cases justes).${PEN.par>0?" "+penTexte():""}</p>
     <div id="capsFinal" class="caps-final"></div>
     <div class="row"><button id="pdf">🖨 Imprimer / enregistrer en PDF</button><button class="sec" id="dl">Télécharger mon compte rendu (.txt)</button></div>
     <p class="small">Pour obtenir un PDF : clique sur « Imprimer / enregistrer en PDF », choisis <b>« Enregistrer au format PDF »</b> (ou « Enregistrer en PDF ») comme imprimante, puis clique sur <b>Enregistrer</b> : le fichier est téléchargé sur ton appareil.</p>`;
@@ -1490,7 +1521,13 @@ function restaure(){
       if(r.done){ lock(d); d.querySelector('[data-act="val"]').style.display="none"; const nx=d.querySelector('[data-act="next"]'); nx.style.display=""; nx.textContent=nextLabel(it); }
       return;
     }
-    const r=S.rep[it.id]; if(!r||!r.done) return;
+    const r=S.rep[it.id];
+    if(partiel(it)&&r&&r.tries>0&&!r.done&&Array.isArray(r.val)){   // 1er essai déjà fait, question non terminée : on remet les cases et on garde les cases justes
+      if(!r.itOk||r.itOk.length!==r.val.length) majItems(it,Object.assign(r,{itOk:null}),r.val,1);
+      if(it.type==="fill") d.querySelectorAll("select").forEach((s,i)=>s.value=r.val[i]); else remplisNums(it,d,r);
+      marqueItems(it,d,r); fb(d,"hint",msgItems(it,r,false)); return;
+    }
+    if(!r||!r.done) return;
     if(r.skipped){ lock(d); d.querySelector('[data-act="val"]').style.display="none"; const sk=d.querySelector('[data-act="skip"]'); if(sk) sk.style.display="none";
       fb(d,"hint","Question bonus passée."); const nx=d.querySelector('[data-act="next"]'); nx.style.display=""; nx.textContent=nextLabel(it); return; }
     if(it.type==="mcq"){ const c=d.querySelector(`input[value="${r.val}"]`); if(c) c.checked=true; }
@@ -1498,7 +1535,8 @@ function restaure(){
     else if(it.type==="fill"){ d.querySelectorAll("select").forEach((s,i)=>s.value=r.val?r.val[i]:"—"); }
     else if(it.type==="nums"){ remplisNums(it,d,r); }
     lock(d); marqueBonnes(it,d);
-    fb(d,r.pts>0?"ok":"ko",r.pts>0?`<b>Réponse validée.</b> ${explTxt(it)}`:`<b>Correction :</b> ${explTxt(it)}`);
+    if(partiel(it)&&r.itOk&&r.pts<it.pts&&r.pts>0) fb(d,"ko",`<b>${msgItems(it,r,true)}</b>Correction : ${explTxt(it)}`);
+    else fb(d,r.pts>0?"ok":"ko",r.pts>0?`<b>Réponse validée.</b> ${explTxt(it)}`:`<b>Correction :</b> ${explTxt(it)}`);
     d.querySelector('[data-act="val"]').style.display="none";
     const sk=d.querySelector('[data-act="skip"]'); if(sk) sk.style.display="none";
     const nx=d.querySelector('[data-act="next"]'); nx.style.display=""; nx.textContent=nextLabel(it);
