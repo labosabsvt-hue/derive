@@ -777,7 +777,17 @@ async function envoiCapture(it,d,z,slot){
 const CAPIMG={};   // images complètes : clé « qid_emplacement »
 const capLabel=(it,slot)=>{ const c=(it.captures||[]).find(x=>x.slot===slot); return c?c.label:slot; };
 function capLocale(it,slot){ try{ return localStorage.getItem(capKey(it,slot)); }catch(e){ return null; } }
+const CAPPROM={};   // lectures en cours : une seule requête par capture, même si deux affichages la demandent (écran + PDF)
 async function lisCapture(it,slot){
+  const k=it.id+"_"+slot; if(CAPIMG[k]) return CAPIMG[k];
+  if(CAPPROM[k]) return CAPPROM[k];
+  CAPPROM[k]=(async()=>{   // un échec isolé (réseau, script qui démarre) est retenté une fois
+    for(let t=0;t<2;t++){ const src=await lisCaptureUneFois(it,slot); if(src) return src; if(t===0) await new Promise(r=>setTimeout(r,1500)); }
+    return null;
+  })().finally(()=>{ delete CAPPROM[k]; });
+  return CAPPROM[k];
+}
+async function lisCaptureUneFois(it,slot){
   const k=it.id+"_"+slot; if(CAPIMG[k]) return CAPIMG[k];
   if(!CONFIG.SHEET_URL) return null;
   let j=null; const ctl=new AbortController(), to=setTimeout(()=>ctl.abort(),CONFIG.CAPTURE_TIMEOUT_MS);
@@ -1422,11 +1432,13 @@ function afficheCapsFinal(){
       const res=v&&it.fields&&v.length>=4?` — résultat noté : l'allèle ${esc(v[i*2])} a atteint 100 % en ${esc(v[i*2+1])} générations`:"";
       f.innerHTML=`<figcaption><b>Question ${ALL.indexOf(it)+1} – ${esc(c.label)}</b>${res}</figcaption><span class="small">Chargement de ta capture…</span>`;
       sec.appendChild(f);
-      CAPS_PROMESSES.push(srcCapture(it,c.slot).then(src=>{
+      const charge=()=>srcCapture(it,c.slot).then(src=>{
         if(src){ f.innerHTML=`<figcaption><b>Question ${ALL.indexOf(it)+1} – ${esc(c.label)}</b>${res}</figcaption><img alt="${esc(c.label)}" src="${src}">`;
           f.querySelector("img").addEventListener("click",()=>ouvreImage(src,c.label)); }
-        else f.querySelector(".small").textContent="Capture indisponible pour le moment.";
-      }));
+        else{ const sm=f.querySelector(".small"); sm.innerHTML='Capture indisponible pour le moment. <button type="button" class="sec cap-reessai">Réessayer</button>';
+          sm.querySelector("button").addEventListener("click",()=>{ sm.textContent="Chargement de ta capture…"; charge(); }); }
+      });
+      CAPS_PROMESSES.push(charge());
     });
     });
     if(secs[0].children.length){ const h=document.createElement("h3"); h.textContent="Tes captures d'écran"; z.appendChild(h); z.appendChild(secs[0]);
